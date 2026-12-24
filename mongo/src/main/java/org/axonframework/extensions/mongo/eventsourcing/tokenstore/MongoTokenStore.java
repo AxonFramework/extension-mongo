@@ -39,6 +39,7 @@ import org.axonframework.eventhandling.tokenstore.UnableToClaimTokenException;
 import org.axonframework.eventhandling.tokenstore.UnableToInitializeTokenException;
 import org.axonframework.eventhandling.tokenstore.UnableToRetrieveIdentifierException;
 import org.axonframework.extensions.mongo.MongoTemplate;
+import org.axonframework.extensions.mongo.MongoTimestamps;
 import org.axonframework.serialization.Serializer;
 import org.bson.Document;
 import org.bson.conversions.Bson;
@@ -149,7 +150,7 @@ public class MongoTokenStore implements TokenStore {
         tokenEntry.claim(nodeId, claimTimeout);
 
         Bson update = combine(set(OWNER_PROPERTY_NAME, nodeId),
-                              set(TIMESTAMP_PROPERTY_NAME, tokenEntry.timestamp().toEpochMilli()),
+                              set(TIMESTAMP_PROPERTY_NAME, tokenEntry.timestamp()),
                               set(TOKEN_PROPERTY_NAME, tokenEntry.getSerializedToken().getData()),
                               set(TOKEN_TYPE_PROPERTY_NAME, tokenEntry.getSerializedToken().getType().getName()));
 
@@ -212,7 +213,7 @@ public class MongoTokenStore implements TokenStore {
                                    .findOneAndUpdate(
                                            claimableTokenEntryFilter(processorName, segment),
                                            combine(set(OWNER_PROPERTY_NAME, nodeId),
-                                                   set(TIMESTAMP_PROPERTY_NAME, clock.millis())),
+                                                   set(TIMESTAMP_PROPERTY_NAME, clock.instant())),
                                            new FindOneAndUpdateOptions().returnDocument(ReturnDocument.AFTER)
                                    ));
 
@@ -239,7 +240,7 @@ public class MongoTokenStore implements TokenStore {
                                    .updateOne(and(eq(PROCESSOR_NAME_PROPERTY_NAME, processorName),
                                                   eq(SEGMENT_PROPERTY_NAME, segment),
                                                   eq(OWNER_PROPERTY_NAME, nodeId)),
-                                              set(TIMESTAMP_PROPERTY_NAME, clock.instant().toEpochMilli())));
+                                              set(TIMESTAMP_PROPERTY_NAME, clock.instant())));
         if (updateResult.getMatchedCount() == 0) {
             throw new UnableToClaimTokenException(format(
                     "Unable to extend claim on token token '%s[%s]'. It is owned by another segment.",
@@ -385,7 +386,7 @@ public class MongoTokenStore implements TokenStore {
                 or(
                         eq(OWNER_PROPERTY_NAME, nodeId),
                         eq(OWNER_PROPERTY_NAME, null),
-                        lt(TIMESTAMP_PROPERTY_NAME, clock.instant().minus(claimTimeout).toEpochMilli())
+                        claimTimedOutFilter()
                 )
         );
     }
@@ -402,8 +403,23 @@ public class MongoTokenStore implements TokenStore {
                 or(
                         eq(OWNER_PROPERTY_NAME, nodeId),
                         eq(OWNER_PROPERTY_NAME, null),
-                        lt(TIMESTAMP_PROPERTY_NAME, clock.instant().minus(claimTimeout).toEpochMilli())
+                        claimTimedOutFilter()
                 )
+        );
+    }
+
+    /**
+     * Creates a filter matching token entries whose claim has timed out. Token entries written by earlier versions
+     * store their timestamp as epoch milliseconds instead of a date. Mongo only compares values of the same BSON type,
+     * so both representations are matched explicitly.
+     *
+     * @return a {@link Bson} defining the filter
+     */
+    private Bson claimTimedOutFilter() {
+        Instant timeout = clock.instant().minus(claimTimeout);
+        return or(
+                lt(TIMESTAMP_PROPERTY_NAME, timeout),
+                lt(TIMESTAMP_PROPERTY_NAME, timeout.toEpochMilli())
         );
     }
 
@@ -411,7 +427,7 @@ public class MongoTokenStore implements TokenStore {
         return new Document(PROCESSOR_NAME_PROPERTY_NAME, tokenEntry.getProcessorName())
                 .append(SEGMENT_PROPERTY_NAME, tokenEntry.getSegment())
                 .append(OWNER_PROPERTY_NAME, tokenEntry.getOwner())
-                .append(TIMESTAMP_PROPERTY_NAME, tokenEntry.timestamp().toEpochMilli())
+                .append(TIMESTAMP_PROPERTY_NAME, tokenEntry.timestamp())
                 .append(TOKEN_PROPERTY_NAME,
                         tokenEntry.getSerializedToken() == null ? null : tokenEntry.getSerializedToken().getData())
                 .append(TOKEN_TYPE_PROPERTY_NAME,
@@ -423,7 +439,7 @@ public class MongoTokenStore implements TokenStore {
         return new GenericTokenEntry<>(
                 readSerializedData(document),
                 document.getString(TOKEN_TYPE_PROPERTY_NAME),
-                Instant.ofEpochMilli(document.getLong(TIMESTAMP_PROPERTY_NAME)).toString(),
+                MongoTimestamps.toInstant(document.get(TIMESTAMP_PROPERTY_NAME)).toString(),
                 document.getString(OWNER_PROPERTY_NAME),
                 document.getString(PROCESSOR_NAME_PROPERTY_NAME),
                 document.getInteger(SEGMENT_PROPERTY_NAME),
